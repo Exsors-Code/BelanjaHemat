@@ -112,11 +112,28 @@ export function generateMealPlan(input: OptimizerInput): MealPlanResult {
   }
 
   const shoppingList = Array.from(shoppingMap.entries()).map(
-    ([ingredientId, data]) => ({
-      ingredient: ingredientMap.get(ingredientId)!,
-      totalQuantity: Number(data.totalQuantity.toFixed(2)),
-      estimatedCost: Math.round(data.estimatedCost),
-    })
+    ([ingredientId, data]) => {
+      const ingredient = ingredientMap.get(ingredientId)!;
+      const unitPrice = priceMap.get(ingredientId) || 0;
+      const rawQty = data.totalQuantity;
+
+      // Pembulatan realistis untuk belanja di pasar
+      let roundedQty = rawQty;
+      const unit = ingredient.unit.toLowerCase();
+      if (unit === 'ons') {
+        // Minimal 0.5 ons, kelipatan 0.5 ons
+        roundedQty = Math.max(0.5, Math.ceil(rawQty * 2) / 2);
+      } else {
+        // Satuan lain (sachet, ikat, butir, potong, bungkus) dibulatkan ke atas (integer)
+        roundedQty = Math.ceil(rawQty);
+      }
+
+      return {
+        ingredient,
+        totalQuantity: roundedQty,
+        estimatedCost: Math.round(roundedQty * unitPrice),
+      };
+    }
   );
 
   const totalEstimatedCost = totalBudget - remainingBudget;
