@@ -23,6 +23,8 @@ export interface MarketPrice {
 }
 
 export interface Recipe {
+  diet_tags?: string[];
+  calories_per_serving?: number;
   id: number;
   title: string;
   instructions: string;
@@ -53,4 +55,10 @@ export interface MealPlanResult {
     totalQuantity: number;
     estimatedCost: number;
   }[];
+}
+export interface MarketComparison {
+  market: Market;
+  totalEstimatedCost: number;
+  remainingBudget: number;
+  isCheapest: boolean;
 }

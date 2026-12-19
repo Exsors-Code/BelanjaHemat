@@ -3,9 +3,11 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { generateMealPlan } from '@/lib/optimizer';
+import PriceTrendChart from '@/components/PriceTrendChart';
 import {
   Ingredient,
   Market,
+  MarketComparison,
   MarketPrice,
   MealPlanResult,
   Recipe,
@@ -24,9 +26,11 @@ import {
   Check,
   History,
   RefreshCw,
+  Trophy,
 } from 'lucide-react';
 
 const AVAILABLE_TOOLS = ['Kompor', 'Wajan', 'Rice Cooker', 'Panci'];
+const DIET_TAGS = ['Tinggi Protein', 'Vegetarian', 'Tanpa Cabai'];
 
 interface SavedPlan {
   id: string;
@@ -38,6 +42,9 @@ interface SavedPlan {
 }
 
 export default function HomePage() {
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [allMarketPrices, setAllMarketPrices] = useState<MarketPrice[]>([]);
+  const [comparisons, setComparisons] = useState<MarketComparison[]>([]);
   const [markets, setMarkets] = useState<Market[]>([]);
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -55,6 +62,7 @@ export default function HomePage() {
   const [updateIngId, setUpdateIngId] = useState<number | ''>('');
   const [updatePrice, setUpdatePrice] = useState<number | ''>('');
   const [updatingPrice, setUpdatingPrice] = useState(false);
+  const [chartRefreshKey, setChartRefreshKey] = useState(0);
 
   // State Checklist & Copy WA
   const [checkedItems, setCheckedItems] = useState<number[]>([]);
@@ -78,22 +86,25 @@ export default function HomePage() {
     async function fetchData() {
       try {
         setLoading(true);
-        const [mRes, iRes, rRes, riRes] = await Promise.all([
+        const [mRes, iRes, rRes, riRes, apRes] = await Promise.all([
           supabase.from('markets').select('*').order('id'),
           supabase.from('ingredients').select('*').order('name'),
           supabase.from('recipes').select('*').order('id'),
           supabase.from('recipe_ingredients').select('*'),
+          supabase.from('market_prices').select('*'),
         ]);
 
         if (mRes.error) throw mRes.error;
         if (iRes.error) throw iRes.error;
         if (rRes.error) throw rRes.error;
         if (riRes.error) throw riRes.error;
+        if (apRes.error) throw apRes.error;
 
         setMarkets(mRes.data || []);
         setIngredients(iRes.data || []);
         setRecipes(rRes.data || []);
         setRecipeIngredients(riRes.data || []);
+        setAllMarketPrices(apRes.data || []);
 
         if (mRes.data && mRes.data.length > 0) setSelectedMarketId(mRes.data[0].id);
         if (iRes.data && iRes.data.length > 0) setUpdateIngId(iRes.data[0].id);
@@ -122,6 +133,12 @@ export default function HomePage() {
     fetchPrices(Number(selectedMarketId));
   }, [selectedMarketId]);
 
+  const toggleDietTag = (tag: string) => {
+    setSelectedTags((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+    );
+  };
+
   const toggleTool = (tool: string) => {
     setTools((prev) =>
       prev.includes(tool) ? prev.filter((t) => t !== tool) : [...prev, tool]
@@ -144,12 +161,19 @@ export default function HomePage() {
     e.preventDefault();
     if (!budget || !days || !selectedMarketId) return;
 
+    const filteredRecipes =
+      selectedTags.length === 0
+        ? recipes
+        : recipes.filter((r) =>
+            selectedTags.every((tag) => (r.diet_tags || []).includes(tag))
+          );
+
     const plan = generateMealPlan({
       totalBudget: Number(budget),
       totalDays: Number(days),
       availableTools: tools,
       ownedIngredientIds: ownedIngredients,
-      recipes,
+      recipes: filteredRecipes,
       recipeIngredients,
       marketPrices,
       ingredients,
@@ -157,6 +181,33 @@ export default function HomePage() {
 
     setResult(plan);
     setCheckedItems([]);
+
+    const compList = markets.map((m) => {
+      const pricesForMarket = allMarketPrices.filter((p) => p.market_id === m.id);
+      const mPlan = generateMealPlan({
+        totalBudget: Number(budget),
+        totalDays: Number(days),
+        availableTools: tools,
+        ownedIngredientIds: ownedIngredients,
+        recipes: filteredRecipes,
+        recipeIngredients,
+        marketPrices: pricesForMarket,
+        ingredients,
+      });
+      return {
+        market: m,
+        totalEstimatedCost: mPlan.totalEstimatedCost,
+        remainingBudget: mPlan.remainingBudget,
+        isCheapest: false,
+      };
+    });
+
+    const minCost = Math.min(...compList.map((c) => c.totalEstimatedCost));
+    setComparisons(
+      compList
+        .map((c) => ({ ...c, isCheapest: c.totalEstimatedCost === minCost }))
+        .sort((a, b) => a.totalEstimatedCost - b.totalEstimatedCost)
+    );
 
     // Simpan ke riwayat Supabase
     await supabase.from('meal_plans').insert({
@@ -180,6 +231,7 @@ export default function HomePage() {
         market_id: Number(selectedMarketId),
         ingredient_id: Number(updateIngId),
         price: Number(updatePrice),
+        source: 'crowdsourced',
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'market_id,ingredient_id' }
@@ -189,8 +241,11 @@ export default function HomePage() {
       setError(`Gagal update harga: ${uErr.message}`);
     } else {
       await fetchPrices(Number(selectedMarketId));
+      const { data: apData } = await supabase.from('market_prices').select('*');
+      if (apData) setAllMarketPrices(apData);
       setUpdatePrice('');
       setNotice('Harga pasar berhasil diperbarui!');
+      setChartRefreshKey((k) => k + 1);
     }
     setUpdatingPrice(false);
   };
@@ -308,6 +363,7 @@ export default function HomePage() {
             </div>
           </div>
 
+          {/* Alat Masak */}
           <div>
             <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-2">
               <ChefHat className="w-4 h-4 text-emerald-600" />
@@ -334,6 +390,33 @@ export default function HomePage() {
             </div>
           </div>
 
+          {/* Preferensi Makan */}
+          <div>
+            <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-2">
+              Preferensi Makan (Opsional)
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {DIET_TAGS.map((tag) => {
+                const active = selectedTags.includes(tag);
+                return (
+                  <button
+                    type="button"
+                    key={tag}
+                    onClick={() => toggleDietTag(tag)}
+                    className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bahan Gratis */}
           <div>
             <label className="flex items-center gap-1.5 text-sm font-medium text-slate-700 mb-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -371,6 +454,42 @@ export default function HomePage() {
         {/* Hasil Optimasi */}
         {result && (
           <div className="space-y-6">
+            {comparisons.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+                <h2 className="flex items-center gap-2 font-semibold text-base text-slate-900">
+                  <Trophy className="w-4 h-4 text-amber-500" />
+                  Perbandingan Total Belanja Antar Pasar
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {comparisons.map((c) => (
+                    <div
+                      key={c.market.id}
+                      className={`p-3 rounded-xl border ${
+                        c.isCheapest
+                          ? 'bg-emerald-50 border-emerald-400'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-sm text-slate-900">{c.market.name}</p>
+                        {c.isCheapest && (
+                          <span className="text-[10px] font-bold uppercase bg-emerald-600 text-white px-2 py-0.5 rounded-full">
+                            Termurah
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-lg font-bold text-emerald-700 mt-1">
+                        {formatRp(c.totalEstimatedCost)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        Sisa budget: {formatRp(c.remainingBudget)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="bg-white p-4 rounded-xl border border-slate-200">
                 <p className="text-xs text-slate-500">Target per Hari</p>
@@ -407,6 +526,18 @@ export default function HomePage() {
                           <span className="text-sm font-semibold text-slate-800">{formatRp(meal.cost)}</span>
                         </div>
                         <p className="font-semibold text-slate-900">{meal.recipe.title}</p>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {meal.recipe.calories_per_serving ? (
+                            <span className="text-[11px] bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full font-medium">
+                              ~{meal.recipe.calories_per_serving} kkal
+                            </span>
+                          ) : null}
+                          {(meal.recipe.diet_tags || []).map((t) => (
+                            <span key={t} className="text-[11px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded-full">
+                              {t}
+                            </span>
+                          ))}
+                        </div>
                         <p className="text-xs text-slate-600">{meal.recipe.instructions}</p>
                       </div>
                     ))}
@@ -470,7 +601,7 @@ export default function HomePage() {
           </div>
         )}
 
-        {/* Form Update Harga Pasar & Riwayat */}
+        {/* Form Update Harga Pasar & Riwayat (2 kolom) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <form
             onSubmit={handleUpdatePrice}
@@ -532,6 +663,14 @@ export default function HomePage() {
             )}
           </div>
         </div>
+
+        {/* Grafik Tren Harga (Lebar Penuh) */}
+        <PriceTrendChart
+          key={chartRefreshKey}
+          marketId={selectedMarketId}
+          marketName={markets.find((m) => m.id === selectedMarketId)?.name || ''}
+          ingredients={ingredients}
+        />
       </div>
     </main>
   );
